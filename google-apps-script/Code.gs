@@ -6,15 +6,16 @@
 // ======================================================
 // 1. CONFIGURACIÓN
 // ======================================================
-const SHEET_ID = '1rX6Xxcig3xBAMwWw_V-wo8xvQyQQ3uC82K1qDHe_RBg';
-const SHEET_GID = 550528200;
+const SHEET_ID = '1uauLtgcOFg0Gp9432TEzVqZ01M8OrulQSb_DWxeNW-M';
+const SHEET_GID = 1735569208;
 const SHEET_NAME = 'Reservas';
 const LOG_SHEET_NAME = 'Facturas_Emitidas';
+const CLIENTES_SHEET_NAME = 'Clientes_Fiscales';
+const RECAPTCHA_MIN_SCORE = 0.5;
 
-// Índices 0-based: Columna A = 0, Columna B = 1, Columna D = 3
-const IDX_CODIGO = 0;
-const IDX_ESTATUS = 1;
-const IDX_MONTO = 3;
+// Índices 0-based: Columna C = 2, Columna AC = 28
+const IDX_CODIGO = 2;
+const IDX_MONTO = 28;
 const MONTO_TOLERANCIA = 1.00;
 
 // MODO PRUEBAS ACTIVADO (no timbra facturas reales ante el SAT)
@@ -132,6 +133,82 @@ function buscarFacturaExistente_(codigo) {
   return null;
 }
 
+function getOrCreateClientesSheet_() {
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  let sheet = ss.getSheetByName(CLIENTES_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(CLIENTES_SHEET_NAME);
+    sheet.appendRow([
+      'RFC',
+      'Razón Social',
+      'Régimen Fiscal',
+      'Uso CFDI',
+      'CP',
+      'Email',
+      'Actualizado',
+    ]);
+  }
+  return sheet;
+}
+
+function buscarClientePorRfc_(rawRfc) {
+  const rfc = String(rawRfc || '').toUpperCase().trim();
+  if (!/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/.test(rfc)) {
+    return { ok: false, message: 'RFC inválido.' };
+  }
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  const sheet = ss.getSheetByName(CLIENTES_SHEET_NAME);
+  if (!sheet) return { ok: false, message: 'Sin registros.' };
+
+  const values = sheet.getDataRange().getValues();
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][0] || '').toUpperCase().trim() === rfc) {
+      return {
+        ok: true,
+        data: {
+          rfc: rfc,
+          razonSocial: String(values[i][1] || ''),
+          regimen: String(values[i][2] || ''),
+          usoCfdi: String(values[i][3] || ''),
+          cp: String(values[i][4] || ''),
+          email: String(values[i][5] || ''),
+        },
+      };
+    }
+  }
+  return { ok: false, message: 'Cliente no encontrado.' };
+}
+
+function guardarClienteFiscal_(datos, email) {
+  const sheet = getOrCreateClientesSheet_();
+  const rfc = String(datos.rfcCliente || '').toUpperCase().trim();
+  const now = Utilities.formatDate(new Date(), 'GMT-6', 'yyyy-MM-dd HH:mm:ss');
+  const values = sheet.getDataRange().getValues();
+
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][0] || '').toUpperCase().trim() === rfc) {
+      sheet.getRange(i + 1, 2, 1, 6).setValues([[
+        datos.nombreCliente,
+        datos.regimenFiscalCliente,
+        datos.usoCfdi,
+        datos.cpCliente,
+        email || '',
+        now,
+      ]]);
+      return;
+    }
+  }
+  sheet.appendRow([
+    rfc,
+    datos.nombreCliente,
+    datos.regimenFiscalCliente,
+    datos.usoCfdi,
+    datos.cpCliente,
+    email || '',
+    now,
+  ]);
+}
+
 function registrarFacturaEmitida_(datos, uuid) {
   const sheet = getOrCreateLogSheet_();
   sheet.appendRow([
@@ -167,14 +244,6 @@ function buscarReservacion_(rawCodigo, rawMonto) {
     const rowAmount = normalizeAmount_(values[i][IDX_MONTO]);
 
     if (rowCode === codigo && rowAmount !== null && Math.abs(rowAmount - monto) <= MONTO_TOLERANCIA) {
-      const estatus = String(values[i][IDX_ESTATUS] || '').trim();
-      if (estatus.toLowerCase() !== 'reservado') {
-        const detalle = estatus || '(vacío)';
-        return {
-          ok: false,
-          message: `No se puede facturar esta reservación porque su estatus en la columna B es: "${detalle}". Solo se pueden facturar reservaciones con estatus "Reservado".`,
-        };
-      }
       const previa = buscarFacturaExistente_(rowCode);
       if (previa) {
         return {
@@ -217,12 +286,18 @@ function verificarRecaptcha_(token) {
   if (!data.success) {
     return { ok: false, message: 'Verificación de seguridad inválida. Intenta de nuevo.' };
   }
+  if (typeof data.score === 'number' && data.score < RECAPTCHA_MIN_SCORE) {
+    return { ok: false, message: 'Solicitud bloqueada por verificación de seguridad.' };
+  }
   return { ok: true };
 }
 
 function doGet(e) {
   try {
     const params = (e && e.parameter) || {};
+    if (params.action === 'buscarRFC') {
+      return jsonResponse_(buscarClientePorRfc_(params.rfc));
+    }
     if (!params.codigoOLR && !params.monto) {
       return jsonResponse_({ ok: true, status: 'API OLR activa', modoPruebas: MODO_PRUEBAS });
     }
@@ -247,67 +322,118 @@ function doPost(e) {
 
     // Acción: facturar (timbrado PADE CFDI 4.0)
     if (body.action === 'facturar') {
-      // 1) Re-validar reservación directamente en la hoja
-      const validacion = buscarReservacion_(body.codigoOLR, body.monto);
-      if (!validacion.ok) {
-        return jsonResponse_({ ok: false, message: validacion.message });
+      // 0.1) Honeypot y reCAPTCHA v3 también en doPost
+      if (body.website && String(body.website).trim() !== '') {
+        return jsonResponse_({ ok: false, message: 'Solicitud rechazada.' });
+      }
+      const captcha = verificarRecaptcha_(body.recaptchaToken || '');
+      if (!captcha.ok) {
+        return jsonResponse_({ ok: false, message: captcha.message });
       }
 
-      // 1.5) Evitar doble facturación (activo tanto en PRUEBAS como en PRODUCCIÓN)
-      const previa = buscarFacturaExistente_(validacion.data.codigoOLR);
-      if (previa) {
+      // 0.2) Validación de formato fiscal en servidor
+      const rfcCheck = String(body.rfc || '').toUpperCase().trim();
+      const cpCheck = String(body.cp || '').trim();
+      if (!/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/.test(rfcCheck)) {
+        return jsonResponse_({ ok: false, message: 'El RFC no tiene un formato válido.' });
+      }
+      if (!/^\d{5}$/.test(cpCheck)) {
+        return jsonResponse_({ ok: false, message: 'El Código Postal debe ser de 5 dígitos.' });
+      }
+
+      const codigoNorm = normalizeCode_(body.codigoOLR);
+      const cache = CacheService.getScriptCache();
+      const olrLockKey = 'LOCK_OLR_' + codigoNorm;
+      const scriptLock = LockService.getScriptLock();
+
+      // 0) Lock global corto (hasta 10s) para evitar colisión simultánea
+      if (!scriptLock.tryLock(10000)) {
         return jsonResponse_({
           ok: false,
-          yaFacturado: true,
-          message: 'Este código OLR ya fue facturado anteriormente. Si necesitas una copia, contacta a soporte.',
+          message: 'El sistema está procesando otra solicitud. Por favor intenta en unos segundos.',
         });
       }
 
-      // 2) Desglosar IVA 16% del total cobrado en Columna AC
-      const total = Number(validacion.data.monto);
-      const subtotal = Number((total / 1.16).toFixed(2));
-      const iva = Number((total - subtotal).toFixed(2));
-
-      const datosFactura = {
-        folio: validacion.data.codigoOLR,
-        rfcCliente: String(body.rfc || 'XAXX010101000').toUpperCase().trim(),
-        nombreCliente: String(body.razonSocial || 'PUBLICO EN GENERAL').toUpperCase().trim(),
-        cpCliente: String(body.cp || CONFIG.cpEmisor).trim(),
-        regimenFiscalCliente: String(body.regimen || '616').split(' ')[0].trim(),
-        usoCfdi: String(body.usoCfdi || 'S01').split(' ')[0].trim(),
-        formaPago: String(body.formaPago || '03').split(' ')[0].padStart(2, '0'),
-        metodoPago: String(body.metodoPago || 'PUE').split(' ')[0].trim(),
-        descripcion: `Servicios de viaje - Reservación ${validacion.data.codigoOLR}`,
-        claveSat: '80141628',
-        claveUnidad: 'E48',
-        precioUnitario: subtotal.toFixed(2),
-        importe: subtotal.toFixed(2),
-        iva: iva.toFixed(2),
-        total: total.toFixed(2),
-        objetoImp: '02',
-      };
-
-      const res = ejecutarTimbradoPADE_(datosFactura);
-      if (!res.exito) {
-        return jsonResponse_({ ok: false, message: res.mensajeRaw });
-      }
-
-      // 3) Registrar factura en la pestaña "Facturas_Emitidas"
       try {
-        registrarFacturaEmitida_(datosFactura, res.uuid);
-      } catch (logErr) {
-        Logger.log('Error registrando en Facturas_Emitidas: ' + logErr);
+        // 0.5) Lock temporal por código OLR (timeout automático de 120s)
+        if (cache.get(olrLockKey)) {
+          return jsonResponse_({
+            ok: false,
+            message: 'Este código OLR ya se está facturando en este momento. Espera un momento e intenta de nuevo.',
+          });
+        }
+        cache.put(olrLockKey, 'LOCKED', 120);
+      } finally {
+        scriptLock.releaseLock();
       }
 
-      return jsonResponse_({
-        ok: true,
-        modoPruebas: MODO_PRUEBAS,
-        uuid: res.uuid,
-        folio: datosFactura.folio,
-        total: datosFactura.total,
-        pdfBase64: res.pdfBase64 || '',
-        xmlBase64: res.xmlBase64 || '',
-      });
+      try {
+        // 1) Re-validar reservación directamente en la hoja
+        const validacion = buscarReservacion_(body.codigoOLR, body.monto);
+        if (!validacion.ok) {
+          return jsonResponse_({ ok: false, message: validacion.message });
+        }
+
+        // 1.5) Evitar doble facturación (activo tanto en PRUEBAS como en PRODUCCIÓN)
+        const previa = buscarFacturaExistente_(validacion.data.codigoOLR);
+        if (previa) {
+          return jsonResponse_({
+            ok: false,
+            yaFacturado: true,
+            message: 'Este código OLR ya fue facturado anteriormente. Si necesitas una copia, contacta a soporte.',
+          });
+        }
+
+        // 2) Desglosar IVA 16% del total cobrado en Columna AC
+        const total = Number(validacion.data.monto);
+        const subtotal = Number((total / 1.16).toFixed(2));
+        const iva = Number((total - subtotal).toFixed(2));
+
+        const datosFactura = {
+          folio: validacion.data.codigoOLR,
+          rfcCliente: String(body.rfc || 'XAXX010101000').toUpperCase().trim(),
+          nombreCliente: String(body.razonSocial || 'PUBLICO EN GENERAL').toUpperCase().trim(),
+          cpCliente: String(body.cp || CONFIG.cpEmisor).trim(),
+          regimenFiscalCliente: String(body.regimen || '616').split(' ')[0].trim(),
+          usoCfdi: String(body.usoCfdi || 'S01').split(' ')[0].trim(),
+          formaPago: String(body.formaPago || '03').split(' ')[0].padStart(2, '0'),
+          metodoPago: String(body.metodoPago || 'PUE').split(' ')[0].trim(),
+          descripcion: `Servicios de viaje - Reservación ${validacion.data.codigoOLR}`,
+          claveSat: '80141628',
+          claveUnidad: 'E48',
+          precioUnitario: subtotal.toFixed(2),
+          importe: subtotal.toFixed(2),
+          iva: iva.toFixed(2),
+          total: total.toFixed(2),
+          objetoImp: '02',
+        };
+
+        const res = ejecutarTimbradoPADE_(datosFactura);
+        if (!res.exito) {
+          return jsonResponse_({ ok: false, message: res.mensajeRaw });
+        }
+
+        // 3) Registrar factura en "Facturas_Emitidas" y guardar datos en "Clientes_Fiscales"
+        try {
+          registrarFacturaEmitida_(datosFactura, res.uuid);
+          guardarClienteFiscal_(datosFactura, body.email || '');
+        } catch (logErr) {
+          Logger.log('Error registrando factura/cliente: ' + logErr);
+        }
+
+        return jsonResponse_({
+          ok: true,
+          modoPruebas: MODO_PRUEBAS,
+          uuid: res.uuid,
+          folio: datosFactura.folio,
+          total: datosFactura.total,
+          pdfBase64: res.pdfBase64 || '',
+          xmlBase64: res.xmlBase64 || '',
+        });
+      } finally {
+        // Liberar siempre el bloqueo temporal del OLR al terminar (éxito o error)
+        cache.remove(olrLockKey);
+      }
     }
 
     // Acción por defecto: solo validar reservación

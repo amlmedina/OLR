@@ -32,7 +32,85 @@ const attemptCountEl = document.getElementById('attempt-count');
 
 let countdownInterval = null;
 let lastValidated = null;
+let lastValidatedList = [];
 let lastInvoice = null;
+let lastInvoiceList = [];
+
+const RECAPTCHA_SITE_KEY = '6LcBi1QuAAAAAH93UzWbaoJ9OJ--CiHoarI0OjNk';
+
+async function getRecaptchaToken(action) {
+  if (typeof grecaptcha === 'undefined' || typeof grecaptcha.execute !== 'function') {
+    return '';
+  }
+  try {
+    return await new Promise((resolve) => {
+      grecaptcha.ready(() => {
+        grecaptcha
+          .execute(RECAPTCHA_SITE_KEY, { action })
+          .then(resolve)
+          .catch(() => resolve(''));
+      });
+    });
+  } catch {
+    return '';
+  }
+}
+
+// Agregar / quitar filas para facturar varios códigos OLR al mismo tiempo
+const olrRowsContainer = document.getElementById('olr-rows');
+const btnAddRow = document.getElementById('btn-add-row');
+if (btnAddRow && olrRowsContainer) {
+  btnAddRow.addEventListener('click', () => {
+    const row = document.createElement('div');
+    row.className = 'form-grid olr-row';
+    row.style.marginTop = '14px';
+    row.style.paddingTop = '14px';
+    row.style.borderTop = '1px dashed #E2E8F0';
+    row.innerHTML = `
+      <div class="form-group">
+        <label>Código OLR <span class="required">*</span></label>
+        <input type="text" class="olr-code-input" placeholder="Ej. OLR-87654" autocomplete="off" required />
+      </div>
+      <div class="form-group">
+        <label style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Monto total (MXN) <span class="required">*</span></span>
+          <button type="button" class="link-btn remove-row" style="font-size:0.78rem;color:#DC2626;">Quitar</button>
+        </label>
+        <div class="input-prefix-wrap">
+          <span class="input-prefix">$</span>
+          <input type="number" class="olr-amount-input" placeholder="0.00" step="0.01" min="0.01" required />
+        </div>
+      </div>
+    `;
+    row.querySelector('.remove-row').addEventListener('click', () => row.remove());
+    olrRowsContainer.appendChild(row);
+  });
+}
+
+// Autollenado de datos fiscales al escribir un RFC ya registrado
+const rfcInput = document.getElementById('rfc');
+let lastLookedUpRfc = '';
+if (rfcInput) {
+  rfcInput.addEventListener('blur', async () => {
+    const rfc = rfcInput.value.trim().toUpperCase();
+    if (!/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/.test(rfc) || rfc === lastLookedUpRfc) return;
+    lastLookedUpRfc = rfc;
+    try {
+      const url = `${APPS_SCRIPT_URL}?action=buscarRFC&rfc=${encodeURIComponent(rfc)}`;
+      const resp = await fetch(url);
+      const res = await resp.json();
+      if (res && res.ok && res.data) {
+        if (res.data.razonSocial) document.getElementById('razon-social').value = res.data.razonSocial;
+        if (res.data.regimen) document.getElementById('regimen').value = res.data.regimen;
+        if (res.data.usoCfdi) document.getElementById('uso-cfdi').value = res.data.usoCfdi;
+        if (res.data.cp) document.getElementById('cp').value = res.data.cp;
+        if (res.data.email) document.getElementById('email').value = res.data.email;
+      }
+    } catch {
+      // Silencioso si no hay registro previo
+    }
+  });
+}
 
 function loadStore() {
   try {
@@ -173,26 +251,38 @@ codeInput.addEventListener('input', () => {
   }
 });
 
-// Validación Paso 1
+// Validación Paso 1 (soporta 1 o varios códigos OLR)
 lookupForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const code = normalizeOlrCode(codeInput.value);
-  const amount = Number.parseFloat(amountInput.value);
 
-  if (!code || Number.isNaN(amount) || amount <= 0) {
-    showError('Campos incompletos', 'Por favor ingresa un código OLR y un monto válido.');
+  const rowEls = Array.from(document.querySelectorAll('#olr-rows .olr-row'));
+  const items = [];
+  for (const row of rowEls) {
+    const rawCode = row.querySelector('.olr-code-input').value;
+    const rawAmount = row.querySelector('.olr-amount-input').value;
+    const code = normalizeOlrCode(rawCode);
+    const amount = Number.parseFloat(rawAmount);
+    if (!code || Number.isNaN(amount) || amount <= 0) {
+      showError('Campos incompletos', 'Por favor ingresa un código OLR y un monto válido en cada fila.');
+      return;
+    }
+    if (!items.some((it) => it.code === code)) {
+      items.push({ code, amount });
+    }
+  }
+
+  if (items.length === 0) {
+    showError('Campos incompletos', 'Por favor ingresa al menos un código OLR y monto.');
     return;
   }
 
-  const record = getRecord(SIMULATED_IP, code);
-
-  // Verificar si está bloqueado actualmente
+  const primaryCode = items[0].code;
+  const record = getRecord(SIMULATED_IP, primaryCode);
   if (record.lockedUntil && record.lockedUntil > Date.now()) {
     showLocked(record.lockedUntil);
     return;
   }
 
-  // Verificar Honeypot (si un bot llenó el campo oculto, rechazar)
   const honeypotEl = document.getElementById('website');
   const honeypot = honeypotEl ? honeypotEl.value.trim() : '';
   if (honeypot) {
@@ -200,84 +290,71 @@ lookupForm.addEventListener('submit', async (e) => {
     return;
   }
 
-  // Obtener token de Google reCAPTCHA v3 (invisible)
-  let recaptchaToken = '';
-  if (typeof grecaptcha !== 'undefined' && typeof grecaptcha.execute === 'function') {
-    try {
-      recaptchaToken = await new Promise((resolve) => {
-        grecaptcha.ready(() => {
-          grecaptcha
-            .execute('6LcBi1QuAAAAAH93UzWbaoJ9OJ--CiHoarI0OjNk', { action: 'validar' })
-            .then(resolve)
-            .catch(() => resolve(''));
-        });
-      });
-    } catch {
-      recaptchaToken = '';
-    }
-  }
-
   const originalBtnText = btnValidate.textContent;
   btnValidate.disabled = true;
   btnValidate.textContent = 'Validando...';
   hideAlert();
 
-  let result = { ok: false, message: 'No encontramos la reservación.' };
-  try {
-    const params = new URLSearchParams({
-      codigoOLR: code,
-      monto: String(amount),
-      website: honeypot,
-      recaptchaToken,
-    });
-    const url = `${APPS_SCRIPT_URL}?${params.toString()}`;
-    const response = await fetch(url, { method: 'GET' });
-    result = await response.json();
-  } catch (err) {
-    btnValidate.disabled = false;
-    btnValidate.textContent = originalBtnText;
-    showError(
-      'Error de conexión',
-      'No se pudo validar tu reservación en este momento. Intenta nuevamente.'
-    );
-    return;
+  const validated = [];
+  for (const item of items) {
+    const recaptchaToken = await getRecaptchaToken('validar');
+    let result = { ok: false, message: 'No encontramos la reservación.' };
+    try {
+      const params = new URLSearchParams({
+        codigoOLR: item.code,
+        monto: String(item.amount),
+        website: honeypot,
+        recaptchaToken,
+      });
+      const response = await fetch(`${APPS_SCRIPT_URL}?${params.toString()}`, { method: 'GET' });
+      result = await response.json();
+    } catch (err) {
+      btnValidate.disabled = false;
+      btnValidate.textContent = originalBtnText;
+      showError('Error de conexión', 'No se pudo validar tu reservación en este momento. Intenta nuevamente.');
+      return;
+    }
+
+    if (result && result.yaFacturado) {
+      btnValidate.disabled = false;
+      btnValidate.textContent = originalBtnText;
+      showError('Código ya facturado', `${item.code}: ${result.message || 'Este código OLR ya fue facturado anteriormente.'}`);
+      return;
+    }
+
+    if (!result || !result.ok || !result.data) {
+      btnValidate.disabled = false;
+      btnValidate.textContent = originalBtnText;
+      const itemRecord = getRecord(SIMULATED_IP, item.code);
+      const nextAttempts = itemRecord.attempts + 1;
+      if (nextAttempts >= MAX_ATTEMPTS) {
+        const lockedUntil = Date.now() + LOCK_DURATION_MS;
+        setRecord(SIMULATED_IP, item.code, { attempts: nextAttempts, lockedUntil });
+        showLocked(lockedUntil);
+      } else {
+        setRecord(SIMULATED_IP, item.code, { attempts: nextAttempts, lockedUntil: null });
+        showError('No encontramos la reservación', `${item.code}: ${result.message || 'El código OLR o el monto no coinciden.'}`);
+      }
+      return;
+    }
+
+    clearRecord(SIMULATED_IP, item.code);
+    validated.push(result.data);
   }
 
   btnValidate.disabled = false;
   btnValidate.textContent = originalBtnText;
 
-  if (result && result.ok && result.data) {
-    clearRecord(SIMULATED_IP, code);
-    hideAlert();
-    updateAttemptBadge(0);
-    lastValidated = result.data;
-    document.getElementById('summary-code').textContent = result.data.codigoOLR;
-    document.getElementById('summary-amount').textContent =
-      `$${Number(result.data.monto).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN`;
-    goToStep(2);
-    return;
-  }
-
-  if (result && result.yaFacturado) {
-    showError('Código ya facturado', result.message || 'Este código OLR ya fue facturado anteriormente.');
-    return;
-  }
-
-  // Registrar intento fallido
-  const nextAttempts = record.attempts + 1;
-  if (nextAttempts >= MAX_ATTEMPTS) {
-    const lockedUntil = Date.now() + LOCK_DURATION_MS;
-    setRecord(SIMULATED_IP, code, { attempts: nextAttempts, lockedUntil });
-    updateAttemptBadge(MAX_ATTEMPTS);
-    showLocked(lockedUntil);
-  } else {
-    setRecord(SIMULATED_IP, code, { attempts: nextAttempts, lockedUntil: null });
-    updateAttemptBadge(nextAttempts);
-    showError(
-      'No encontramos la reservación',
-      result.message || 'El código OLR o el monto no coinciden.'
-    );
-  }
+  lastValidatedList = validated;
+  lastValidated = validated[0];
+  const totalAmount = validated.reduce((sum, r) => sum + Number(r.monto || 0), 0);
+  document.getElementById('summary-code').textContent =
+    validated.length === 1
+      ? validated[0].codigoOLR
+      : validated.map((r) => r.codigoOLR).join(', ');
+  document.getElementById('summary-amount').textContent =
+    `$${totalAmount.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN`;
+  goToStep(2);
 });
 
 function downloadBase64File(base64, mimeType, filename) {
@@ -310,7 +387,7 @@ fiscalForm.addEventListener('submit', async (e) => {
 
   fiscalError.classList.add('hidden');
 
-  if (!lastValidated) {
+  if (!lastValidatedList || lastValidatedList.length === 0) {
     fiscalErrorMsg.textContent = 'Primero valida tu código OLR.';
     fiscalError.classList.remove('hidden');
     return;
@@ -321,6 +398,8 @@ fiscalForm.addEventListener('submit', async (e) => {
   const regimen = document.getElementById('regimen').value;
   const usoCfdi = document.getElementById('uso-cfdi').value;
   const cp = document.getElementById('cp').value.trim();
+  const email = document.getElementById('email').value.trim();
+  const honeypot = (document.getElementById('website') || {}).value || '';
 
   if (!rfc || !razonSocial || !regimen || !usoCfdi || !cp) {
     fiscalErrorMsg.textContent = 'Por favor completa todos los campos fiscales obligatorios.';
@@ -330,39 +409,94 @@ fiscalForm.addEventListener('submit', async (e) => {
 
   const originalText = btnEmitir.textContent;
   btnEmitir.disabled = true;
-  btnEmitir.textContent = 'Generando factura...';
+  const results = [];
+  const errors = [];
 
   try {
-    const response = await fetch(APPS_SCRIPT_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'facturar',
-        codigoOLR: lastValidated.codigoOLR,
-        monto: lastValidated.monto,
-        rfc,
-        razonSocial,
-        regimen,
-        usoCfdi,
-        cp,
-      }),
-    });
-    const result = await response.json();
+    for (let i = 0; i < lastValidatedList.length; i++) {
+      const item = lastValidatedList[i];
+      btnEmitir.textContent =
+        lastValidatedList.length === 1
+          ? 'Generando factura...'
+          : `Generando ${i + 1} de ${lastValidatedList.length}...`;
+
+      const recaptchaToken = await getRecaptchaToken('facturar');
+      const response = await fetch(APPS_SCRIPT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'facturar',
+          codigoOLR: item.codigoOLR,
+          monto: item.monto,
+          rfc,
+          razonSocial,
+          regimen,
+          usoCfdi,
+          cp,
+          email,
+          website: honeypot.trim(),
+          recaptchaToken,
+        }),
+      });
+      const result = await response.json();
+      if (result && result.ok) {
+        results.push(result);
+      } else {
+        errors.push(`${item.codigoOLR}: ${(result && result.message) || 'Error al timbrar.'}`);
+      }
+    }
 
     btnEmitir.disabled = false;
     btnEmitir.textContent = originalText;
 
-    if (!result || !result.ok) {
-      fiscalErrorMsg.textContent = (result && result.message) || 'No se pudo timbrar la factura.';
+    if (results.length === 0) {
+      fiscalErrorMsg.textContent = errors.join(' | ') || 'No se pudo timbrar ninguna factura.';
       fiscalError.classList.remove('hidden');
       return;
     }
 
-    lastInvoice = result;
+    lastInvoiceList = results;
+    lastInvoice = results[0];
+
     const msgEl = document.getElementById('success-message');
     if (msgEl) {
-      msgEl.textContent = `Folio ${result.folio} · UUID: ${result.uuid}${result.modoPruebas ? ' (MODO PRUEBAS)' : ''}. Descarga tu PDF y XML aquí mismo.`;
+      msgEl.textContent =
+        results.length === 1
+          ? `Folio ${results[0].folio}${results[0].modoPruebas ? ' (MODO PRUEBAS)' : ''}. Descarga tu PDF y XML aquí mismo.`
+          : `Se generaron ${results.length} factura(s)${errors.length ? `. Con error: ${errors.join(' | ')}` : ''}.`;
     }
+
+    const downloadList = document.getElementById('download-list');
+    if (downloadList) {
+      downloadList.innerHTML = '';
+      results.forEach((inv) => {
+        const row = document.createElement('div');
+        row.className = 'download-actions';
+        row.style.alignItems = 'center';
+        const label = document.createElement('strong');
+        label.textContent = inv.folio;
+        label.style.marginRight = '8px';
+        const btnPdf = document.createElement('button');
+        btnPdf.type = 'button';
+        btnPdf.className = 'btn btn-primary';
+        btnPdf.textContent = 'Descargar PDF';
+        btnPdf.addEventListener('click', () =>
+          downloadBase64File(inv.pdfBase64, 'application/pdf', `Factura_${inv.folio}.pdf`)
+        );
+        const btnXml = document.createElement('button');
+        btnXml.type = 'button';
+        btnXml.className = 'btn btn-outline';
+        btnXml.textContent = 'Descargar XML';
+        btnXml.addEventListener('click', () =>
+          downloadBase64File(inv.xmlBase64, 'application/xml', `Factura_${inv.folio}.xml`)
+        );
+        if (results.length > 1) row.appendChild(label);
+        row.appendChild(btnPdf);
+        row.appendChild(btnXml);
+        downloadList.appendChild(row);
+      });
+    }
+
     goToStep(3);
   } catch (err) {
     btnEmitir.disabled = false;
