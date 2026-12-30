@@ -200,10 +200,21 @@ lookupForm.addEventListener('submit', async (e) => {
     return;
   }
 
-  // Obtener token de Google reCAPTCHA v2 (si está cargado)
+  // Obtener token de Google reCAPTCHA v3 (invisible)
   let recaptchaToken = '';
-  if (typeof grecaptcha !== 'undefined' && typeof grecaptcha.getResponse === 'function') {
-    recaptchaToken = grecaptcha.getResponse();
+  if (typeof grecaptcha !== 'undefined' && typeof grecaptcha.execute === 'function') {
+    try {
+      recaptchaToken = await new Promise((resolve) => {
+        grecaptcha.ready(() => {
+          grecaptcha
+            .execute('6LcBi1QuAAAAAH93UzWbaoJ9OJ--CiHoarI0OjNk', { action: 'validar' })
+            .then(resolve)
+            .catch(() => resolve(''));
+        });
+      });
+    } catch {
+      recaptchaToken = '';
+    }
   }
 
   const originalBtnText = btnValidate.textContent;
