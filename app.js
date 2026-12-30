@@ -251,35 +251,52 @@ codeInput.addEventListener('input', () => {
   }
 });
 
-// Validación Paso 1 (soporta 1 o varios códigos OLR)
+function setRowStatus(row, status, text) {
+  row.classList.remove('row-ok', 'row-error', 'row-locked');
+  let fb = row.querySelector('.row-feedback');
+  if (!status) {
+    if (fb) fb.remove();
+    return;
+  }
+  row.classList.add(`row-${status}`);
+  if (!fb) {
+    fb = document.createElement('div');
+    fb.className = 'row-feedback';
+    row.appendChild(fb);
+  }
+  fb.className = `row-feedback ${status}`;
+  fb.textContent = text;
+}
+
+// Validación Paso 1 (soporta 1 o varios códigos OLR con feedback por fila)
 lookupForm.addEventListener('submit', async (e) => {
   e.preventDefault();
 
   const rowEls = Array.from(document.querySelectorAll('#olr-rows .olr-row'));
-  const items = [];
+  const entries = [];
+  let hasEmpty = false;
+
   for (const row of rowEls) {
+    setRowStatus(row, null, '');
     const rawCode = row.querySelector('.olr-code-input').value;
     const rawAmount = row.querySelector('.olr-amount-input').value;
     const code = normalizeOlrCode(rawCode);
     const amount = Number.parseFloat(rawAmount);
     if (!code || Number.isNaN(amount) || amount <= 0) {
-      showError('Campos incompletos', 'Por favor ingresa un código OLR y un monto válido en cada fila.');
-      return;
+      setRowStatus(row, 'error', 'Completa el código OLR y un monto válido.');
+      hasEmpty = true;
+      continue;
     }
-    if (!items.some((it) => it.code === code)) {
-      items.push({ code, amount });
+    if (entries.some((it) => it.code === code)) {
+      setRowStatus(row, 'error', 'Este código está duplicado en otra fila.');
+      hasEmpty = true;
+      continue;
     }
+    entries.push({ row, code, amount });
   }
 
-  if (items.length === 0) {
-    showError('Campos incompletos', 'Por favor ingresa al menos un código OLR y monto.');
-    return;
-  }
-
-  const primaryCode = items[0].code;
-  const record = getRecord(SIMULATED_IP, primaryCode);
-  if (record.lockedUntil && record.lockedUntil > Date.now()) {
-    showLocked(record.lockedUntil);
+  if (hasEmpty || entries.length === 0) {
+    showError('Revisa los campos marcados', 'Corrige las filas señaladas en rojo para continuar.');
     return;
   }
 
@@ -296,54 +313,68 @@ lookupForm.addEventListener('submit', async (e) => {
   hideAlert();
 
   const validated = [];
-  for (const item of items) {
+  let failedCount = 0;
+
+  for (const entry of entries) {
+    const rec = getRecord(SIMULATED_IP, entry.code);
+    if (rec.lockedUntil && rec.lockedUntil > Date.now()) {
+      setRowStatus(entry.row, 'locked', 'Bloqueado temporalmente. Intenta más tarde.');
+      failedCount++;
+      continue;
+    }
+
     const recaptchaToken = await getRecaptchaToken('validar');
-    let result = { ok: false, message: 'No encontramos la reservación.' };
+    let result = { ok: false, message: 'El código o el monto no coinciden.' };
     try {
       const params = new URLSearchParams({
-        codigoOLR: item.code,
-        monto: String(item.amount),
+        codigoOLR: entry.code,
+        monto: String(entry.amount),
         website: honeypot,
         recaptchaToken,
       });
       const response = await fetch(`${APPS_SCRIPT_URL}?${params.toString()}`, { method: 'GET' });
       result = await response.json();
     } catch (err) {
-      btnValidate.disabled = false;
-      btnValidate.textContent = originalBtnText;
-      showError('Error de conexión', 'No se pudo validar tu reservación en este momento. Intenta nuevamente.');
-      return;
+      setRowStatus(entry.row, 'error', 'Error de conexión al validar esta fila.');
+      failedCount++;
+      continue;
     }
 
     if (result && result.yaFacturado) {
-      btnValidate.disabled = false;
-      btnValidate.textContent = originalBtnText;
-      showError('Código ya facturado', `${item.code}: ${result.message || 'Este código OLR ya fue facturado anteriormente.'}`);
-      return;
+      setRowStatus(entry.row, 'error', 'Este código OLR ya fue facturado anteriormente.');
+      failedCount++;
+      continue;
     }
 
     if (!result || !result.ok || !result.data) {
-      btnValidate.disabled = false;
-      btnValidate.textContent = originalBtnText;
-      const itemRecord = getRecord(SIMULATED_IP, item.code);
-      const nextAttempts = itemRecord.attempts + 1;
+      const nextAttempts = rec.attempts + 1;
       if (nextAttempts >= MAX_ATTEMPTS) {
         const lockedUntil = Date.now() + LOCK_DURATION_MS;
-        setRecord(SIMULATED_IP, item.code, { attempts: nextAttempts, lockedUntil });
-        showLocked(lockedUntil);
+        setRecord(SIMULATED_IP, entry.code, { attempts: nextAttempts, lockedUntil });
+        setRowStatus(entry.row, 'locked', 'Bloqueado temporalmente. Intenta más tarde.');
       } else {
-        setRecord(SIMULATED_IP, item.code, { attempts: nextAttempts, lockedUntil: null });
-        showError('No encontramos la reservación', `${item.code}: ${result.message || 'El código OLR o el monto no coinciden.'}`);
+        setRecord(SIMULATED_IP, entry.code, { attempts: nextAttempts, lockedUntil: null });
+        setRowStatus(entry.row, 'error', 'El código OLR o el monto no coinciden.');
       }
-      return;
+      failedCount++;
+      continue;
     }
 
-    clearRecord(SIMULATED_IP, item.code);
+    clearRecord(SIMULATED_IP, entry.code);
+    setRowStatus(entry.row, 'ok', '✓ Reservación verificada');
     validated.push(result.data);
   }
 
   btnValidate.disabled = false;
   btnValidate.textContent = originalBtnText;
+
+  if (failedCount > 0) {
+    showError(
+      'Revisa los códigos marcados',
+      `Se validaron ${validated.length} de ${entries.length}. Corrige o quita las filas en rojo y vuelve a intentar.`
+    );
+    return;
+  }
 
   lastValidatedList = validated;
   lastValidated = validated[0];
