@@ -6,14 +6,15 @@
 // ======================================================
 // 1. CONFIGURACIÓN
 // ======================================================
-const SHEET_ID = '1uauLtgcOFg0Gp9432TEzVqZ01M8OrulQSb_DWxeNW-M';
-const SHEET_GID = 1735569208;
+const SHEET_ID = '1rX6Xxcig3xBAMwWw_V-wo8xvQyQQ3uC82K1qDHe_RBg';
+const SHEET_GID = 550528200;
 const SHEET_NAME = 'Reservas';
 const LOG_SHEET_NAME = 'Facturas_Emitidas';
 
-// Índices 0-based: Columna C = 2, Columna AC = 28
-const IDX_CODIGO = 2;
-const IDX_MONTO = 28;
+// Índices 0-based: Columna A = 0, Columna B = 1, Columna D = 3
+const IDX_CODIGO = 0;
+const IDX_ESTATUS = 1;
+const IDX_MONTO = 3;
 const MONTO_TOLERANCIA = 1.00;
 
 // MODO PRUEBAS ACTIVADO (no timbra facturas reales ante el SAT)
@@ -116,13 +117,15 @@ function buscarFacturaExistente_(codigo) {
   for (let i = 1; i < values.length; i++) {
     const rowCode = normalizeCode_(values[i][1]);
     const rowModo = String(values[i][6] || '').toUpperCase();
-    if (rowCode === norm && rowModo === 'PRODUCCION') {
+    // En producción solo bloquea facturas PRODUCCION; en pruebas bloquea cualquiera
+    if (rowCode === norm && (MODO_PRUEBAS || rowModo === 'PRODUCCION')) {
       return {
         fecha: values[i][0],
         codigoOLR: rowCode,
         uuid: values[i][2],
         rfc: values[i][3],
         total: values[i][5],
+        modo: rowModo,
       };
     }
   }
@@ -164,6 +167,22 @@ function buscarReservacion_(rawCodigo, rawMonto) {
     const rowAmount = normalizeAmount_(values[i][IDX_MONTO]);
 
     if (rowCode === codigo && rowAmount !== null && Math.abs(rowAmount - monto) <= MONTO_TOLERANCIA) {
+      const estatus = String(values[i][IDX_ESTATUS] || '').trim();
+      if (estatus.toLowerCase() !== 'reservado') {
+        const detalle = estatus || '(vacío)';
+        return {
+          ok: false,
+          message: `No se puede facturar esta reservación porque su estatus en la columna B es: "${detalle}". Solo se pueden facturar reservaciones con estatus "Reservado".`,
+        };
+      }
+      const previa = buscarFacturaExistente_(rowCode);
+      if (previa) {
+        return {
+          ok: false,
+          yaFacturado: true,
+          message: 'Este código OLR ya fue facturado anteriormente. Si necesitas una copia, contacta a soporte.',
+        };
+      }
       return {
         ok: true,
         data: {
@@ -234,16 +253,14 @@ function doPost(e) {
         return jsonResponse_({ ok: false, message: validacion.message });
       }
 
-      // 1.5) Evitar doble facturación en PRODUCCIÓN
-      if (!MODO_PRUEBAS) {
-        const previa = buscarFacturaExistente_(validacion.data.codigoOLR);
-        if (previa) {
-          return jsonResponse_({
-            ok: false,
-            yaFacturado: true,
-            message: `Este código OLR ya fue facturado anteriormente (UUID: ${previa.uuid}).`,
-          });
-        }
+      // 1.5) Evitar doble facturación (activo tanto en PRUEBAS como en PRODUCCIÓN)
+      const previa = buscarFacturaExistente_(validacion.data.codigoOLR);
+      if (previa) {
+        return jsonResponse_({
+          ok: false,
+          yaFacturado: true,
+          message: 'Este código OLR ya fue facturado anteriormente. Si necesitas una copia, contacta a soporte.',
+        });
       }
 
       // 2) Desglosar IVA 16% del total cobrado en Columna AC

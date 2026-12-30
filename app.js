@@ -14,7 +14,7 @@ const LOCK_DURATION_MS = 15 * 60 * 1000; // 15 minutos
 const STORAGE_KEY = 'olr_autofacturacion_attempts_v1';
 const SIMULATED_IP = '189.203.45.12';
 const APPS_SCRIPT_URL =
-  'https://script.google.com/macros/s/AKfycbwYzfFh1AYVnhOTh2yZRnj_aIdY1S9lRoA6O3AxWxS6PqpKCRdLdpoQ76igcxatF_cNXg/exec';
+  'https://script.google.com/macros/s/AKfycbxdVrs2UJmCdgLS0WiNQ1DMt1r0N5drydCVT1pjwQeR_pq0ImH1V63bT33ZjEyT9fl9vA/exec';
 
 // Referencias DOM
 const lookupForm = document.getElementById('lookup-form');
