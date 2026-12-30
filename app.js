@@ -268,11 +268,9 @@ lookupForm.addEventListener('submit', async (e) => {
   } else {
     setRecord(SIMULATED_IP, code, { attempts: nextAttempts, lockedUntil: null });
     updateAttemptBadge(nextAttempts);
-    const remaining = MAX_ATTEMPTS - nextAttempts;
     showError(
       'No encontramos la reservación',
-      `${result.message || 'El código OLR o el monto no coinciden.'} Te quedan ${remaining} ${remaining === 1 ? 'intento' : 'intentos'
-      } antes del bloqueo de 15 minutos.`
+      result.message || 'El código OLR o el monto no coinciden.'
     );
   }
 });
