@@ -258,6 +258,11 @@ lookupForm.addEventListener('submit', async (e) => {
     return;
   }
 
+  if (result && result.yaFacturado) {
+    showError('Código ya facturado', result.message || 'Este código OLR ya fue facturado anteriormente.');
+    return;
+  }
+
   // Registrar intento fallido
   const nextAttempts = record.attempts + 1;
   if (nextAttempts >= MAX_ATTEMPTS) {
