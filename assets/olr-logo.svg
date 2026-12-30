@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 72" width="280" height="72" role="img" aria-label="OLR Mayorista">
+  <defs>
+    <linearGradient id="olrBlue" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1D71B8"/>
+      <stop offset="100%" stop-color="#145389"/>
+    </linearGradient>
+    <linearGradient id="olrGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F2CC96"/>
+      <stop offset="100%" stop-color="#ECBA79"/>
+    </linearGradient>
+  </defs>
+  <!-- Isotipo -->
+  <rect x="4" y="10" width="52" height="52" rx="14" fill="url(#olrBlue)"/>
+  <path d="M18 42 C22 28, 34 22, 46 22" fill="none" stroke="url(#olrGold)" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="44" cy="22" r="3.5" fill="#FFFFFF"/>
+  <path d="M18 48 L42 48" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" opacity="0.85"/>
+  <!-- Tipografía -->
+  <text x="70" y="38" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="30" font-weight="800" fill="#1D71B8" letter-spacing="1.5">OLR</text>
+  <text x="72" y="56" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="600" fill="#393939" letter-spacing="3.5">MAYORISTA</text>
+  <rect x="148" y="30" width="46" height="4" rx="2" fill="url(#olrGold)"/>
+</svg>

@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Portal de Autofacturación | OLR Mayorista</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://www.google.com/recaptcha/api.js" async defer></script>
+</head>
+<body>
+  <!-- Header -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#" class="brand-link" aria-label="OLR Mayorista Inicio">
+        <img
+          src="https://motor.olrmayorista.com/css/clientes/olrmayorista/images/brand-primary.png"
+          alt="OLR Mayorista"
+          class="brand-logo"
+          onerror="this.onerror=null;this.src='assets/olr-logo.svg';"
+        />
+      </a>
+      <div class="header-badge">
+        <span class="status-dot"></span>
+        Portal de Autofacturación CFDI 4.0
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="main-content">
+    <div class="container">
+      <!-- Intro -->
+      <section class="hero-intro">
+        <h1>Genera tu factura electrónica</h1>
+        <p>Ingresa tu <strong>código OLR</strong> y el <strong>monto total</strong> de tu reservación para emitir tu CFDI de forma rápida y segura.</p>
+      </section>
+
+      <!-- Stepper -->
+      <nav class="stepper" aria-label="Progreso de facturación">
+        <div class="step active" data-step="1">
+          <div class="step-circle">1</div>
+          <span class="step-label">Validar Código</span>
+        </div>
+        <div class="step-line"></div>
+        <div class="step" data-step="2">
+          <div class="step-circle">2</div>
+          <span class="step-label">Datos Fiscales</span>
+        </div>
+        <div class="step-line"></div>
+        <div class="step" data-step="3">
+          <div class="step-circle">3</div>
+          <span class="step-label">Descarga CFDI</span>
+        </div>
+      </nav>
+
+      <!-- Card Container -->
+      <div class="portal-card">
+        <!-- STEP 1: Código OLR y Monto -->
+        <section id="step-1" class="step-panel active">
+          <div class="panel-header">
+            <h2>Búsqueda de reservación</h2>
+            <p>Los datos deben coincidir exactamente con tu comprobante de pago o confirmación.</p>
+          </div>
+
+          <!-- Alert: Block / Error / Info -->
+          <div id="alert-box" class="alert hidden" role="alert">
+            <div class="alert-icon" id="alert-icon">!</div>
+            <div class="alert-content">
+              <strong id="alert-title"></strong>
+              <p id="alert-message"></p>
+              <div id="lock-timer-wrapper" class="lock-timer hidden">
+                Tiempo restante de bloqueo: <span id="lock-countdown">15:00</span>
+              </div>
+            </div>
+          </div>
+
+          <form id="lookup-form" novalidate>
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="olr-code">Código OLR <span class="required">*</span></label>
+                <input
+                  type="text"
+                  id="olr-code"
+                  name="olrCode"
+                  placeholder="Ej. OLR-87654"
+                  autocomplete="off"
+                  required
+                />
+                <span class="field-hint">Puedes escribirlo con o sin el prefijo OLR (ej. OLR-87654 o 87654).</span>
+              </div>
+
+              <div class="form-group">
+                <label for="amount">Monto total (MXN) <span class="required">*</span></label>
+                <div class="input-prefix-wrap">
+                  <span class="input-prefix">$</span>
+                  <input
+                    type="number"
+                    id="amount"
+                    name="amount"
+                    placeholder="0.00"
+                    step="0.01"
+                    min="0.01"
+                    required
+                  />
+                </div>
+                <span class="field-hint">Monto exacto pagado con decimales.</span>
+              </div>
+            </div>
+
+
+
+            <!-- Honeypot anti-bots (invisible para humanos) -->
+            <div style="position:absolute;left:-9999px;top:-9999px;opacity:0;pointer-events:none;" aria-hidden="true">
+              <label for="website">No llenar este campo</label>
+              <input type="text" id="website" name="website" tabindex="-1" autocomplete="off" />
+            </div>
+
+            <!-- Google reCAPTCHA v2 -->
+            <div id="recaptcha-wrap" style="margin-top: 20px; display: flex; justify-content: center;">
+              <div class="g-recaptcha" data-sitekey="REEMPLAZAR_SITE_KEY"></div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" id="btn-validate" class="btn btn-primary">
+                Validar y continuar
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- STEP 2: Datos Fiscales (Diseño) -->
+        <section id="step-2" class="step-panel">
+          <div class="panel-header">
+            <h2>Datos fiscales del receptor</h2>
+            <p>Verifica que los datos coincidan con tu Constancia de Situación Fiscal.</p>
+          </div>
+
+          <div class="summary-strip">
+            <div>
+              <span class="summary-label">Código OLR</span>
+              <strong id="summary-code">-</strong>
+            </div>
+            <div>
+              <span class="summary-label">Monto a facturar</span>
+              <strong id="summary-amount">-</strong>
+            </div>
+            <div class="summary-status">
+              <span class="badge-success">Reservación verificada</span>
+            </div>
+          </div>
+
+          <form id="fiscal-form" novalidate>
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="rfc">RFC <span class="required">*</span></label>
+                <input type="text" id="rfc" placeholder="XAXX010101000" maxlength="13" required />
+              </div>
+              <div class="form-group">
+                <label for="razon-social">Razón Social / Nombre <span class="required">*</span></label>
+                <input type="text" id="razon-social" placeholder="Sin régimen societario" required />
+              </div>
+              <div class="form-group">
+                <label for="regimen">Régimen Fiscal <span class="required">*</span></label>
+                <select id="regimen" required>
+                  <option value="">Selecciona una opción</option>
+                  <option value="601">601 - General de Ley Personas Morales</option>
+                  <option value="612">612 - Personas Físicas con Actividades Empresariales</option>
+                  <option value="616">616 - Sin obligaciones fiscales</option>
+                  <option value="626">626 - Régimen Simplificado de Confianza</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="uso-cfdi">Uso de CFDI <span class="required">*</span></label>
+                <select id="uso-cfdi" required>
+                  <option value="">Selecciona una opción</option>
+                  <option value="G03">G03 - Gastos en general</option>
+                  <option value="S01">S01 - Sin efectos fiscales</option>
+                  <option value="P01">P01 - Por definir</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="cp">Código Postal Fiscal <span class="required">*</span></label>
+                <input type="text" id="cp" placeholder="77500" maxlength="5" required />
+              </div>
+              <div class="form-group">
+                <label for="email">Correo electrónico <span class="required">*</span></label>
+                <input type="email" id="email" placeholder="facturacion@tuagencia.com" required />
+              </div>
+            </div>
+
+            <div id="fiscal-error" class="alert error hidden" role="alert">
+              <div class="alert-icon">!</div>
+              <div class="alert-content">
+                <strong>No se pudo generar la factura</strong>
+                <p id="fiscal-error-message"></p>
+              </div>
+            </div>
+
+            <div class="form-actions between">
+              <button type="button" id="btn-back-1" class="btn btn-secondary">Regresar</button>
+              <button type="submit" id="btn-emitir" class="btn btn-primary">Generar factura</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- STEP 3: Descarga CFDI (Diseño) -->
+        <section id="step-3" class="step-panel">
+          <div class="success-view">
+            <div class="success-icon">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <polyline points="20 6 9 17 4 12"/>
+              </svg>
+            </div>
+            <h2>¡Factura generada con éxito!</h2>
+            <p id="success-message">Tu comprobante fiscal digital está listo. Descarga los archivos PDF y XML a continuación.</p>
+
+            <div class="download-actions">
+              <button type="button" id="btn-download-pdf" class="btn btn-primary">
+                Descargar PDF
+              </button>
+              <button type="button" id="btn-download-xml" class="btn btn-outline">
+                Descargar XML
+              </button>
+            </div>
+
+            <button type="button" id="btn-restart" class="link-btn">Facturar otra reservación</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>© 2026 <strong>OLR Mayorista</strong>. Todos los derechos reservados.</p>
+      <p class="footer-note">¿Problemas con tu factura? Contacta a soporte de facturación.</p>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
