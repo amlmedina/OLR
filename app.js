@@ -122,6 +122,7 @@ if (rfcInput) {
       lastLookedUpRfc = '';
     }
   });
+  rfcInput.addEventListener('change', lookupRfc);
   rfcInput.addEventListener('blur', lookupRfc);
 }
 
