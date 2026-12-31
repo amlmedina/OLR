@@ -90,26 +90,39 @@ if (btnAddRow && olrRowsContainer) {
 // Autollenado de datos fiscales al escribir un RFC ya registrado
 const rfcInput = document.getElementById('rfc');
 let lastLookedUpRfc = '';
+let rfcLookupTimer = null;
+
+async function lookupRfc() {
+  const rfc = rfcInput.value.trim().toUpperCase();
+  if (!/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/.test(rfc) || rfc === lastLookedUpRfc) return;
+  lastLookedUpRfc = rfc;
+  try {
+    const url = `${APPS_SCRIPT_URL}?action=buscarRFC&rfc=${encodeURIComponent(rfc)}`;
+    const resp = await fetch(url);
+    const res = await resp.json();
+    if (res && res.ok && res.data) {
+      if (res.data.razonSocial) document.getElementById('razon-social').value = res.data.razonSocial;
+      if (res.data.regimen) document.getElementById('regimen').value = res.data.regimen;
+      if (res.data.usoCfdi) document.getElementById('uso-cfdi').value = res.data.usoCfdi;
+      if (res.data.cp) document.getElementById('cp').value = res.data.cp;
+      if (res.data.email) document.getElementById('email').value = res.data.email;
+    }
+  } catch {
+    // Silencioso si no hay registro previo
+  }
+}
+
 if (rfcInput) {
-  rfcInput.addEventListener('blur', async () => {
+  rfcInput.addEventListener('input', () => {
+    clearTimeout(rfcLookupTimer);
     const rfc = rfcInput.value.trim().toUpperCase();
-    if (!/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/.test(rfc) || rfc === lastLookedUpRfc) return;
-    lastLookedUpRfc = rfc;
-    try {
-      const url = `${APPS_SCRIPT_URL}?action=buscarRFC&rfc=${encodeURIComponent(rfc)}`;
-      const resp = await fetch(url);
-      const res = await resp.json();
-      if (res && res.ok && res.data) {
-        if (res.data.razonSocial) document.getElementById('razon-social').value = res.data.razonSocial;
-        if (res.data.regimen) document.getElementById('regimen').value = res.data.regimen;
-        if (res.data.usoCfdi) document.getElementById('uso-cfdi').value = res.data.usoCfdi;
-        if (res.data.cp) document.getElementById('cp').value = res.data.cp;
-        if (res.data.email) document.getElementById('email').value = res.data.email;
-      }
-    } catch {
-      // Silencioso si no hay registro previo
+    if (rfc.length >= 12 && rfc.length <= 13) {
+      rfcLookupTimer = setTimeout(lookupRfc, 250);
+    } else {
+      lastLookedUpRfc = '';
     }
   });
+  rfcInput.addEventListener('blur', lookupRfc);
 }
 
 function loadStore() {
